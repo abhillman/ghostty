@@ -40,11 +40,18 @@ const Parsed = struct {
     inherited_command: ?usize = null,
 };
 
+/// Returns the program to run for `argv0`. A leading "-" marks a login
+/// process (e.g. bash's `exec -l`, which Ghostty uses to start commands on
+/// macOS, turns "ssh" into "-ssh"), and is not part of the program name.
+fn program(argv0: []const u8) []const u8 {
+    return if (argv0.len > 1 and argv0[0] == '-') argv0[1..] else argv0;
+}
+
 /// Parse `argv` if this is an interactive ssh session (see
 /// `isInteractiveSsh`), or return null.
 fn parse(argv: []const []const u8) ?Parsed {
     if (argv.len < 2) return null;
-    if (!std.mem.eql(u8, std.fs.path.basename(argv[0]), "ssh")) return null;
+    if (!std.mem.eql(u8, std.fs.path.basename(program(argv[0])), "ssh")) return null;
 
     var destination: ?usize = null;
     var i: usize = 1;
@@ -148,7 +155,7 @@ fn writeCommand(
     parsed: Parsed,
     remote_pwd: ?[]const u8,
 ) (Allocator.Error || Writer.Error)!void {
-    try writeQuoted(w, argv[0]);
+    try writeQuoted(w, program(argv[0]));
 
     const pwd = remote_pwd orelse "";
     const previous: ?[]const u8 = if (parsed.inherited_command) |idx| argv[idx] else null;
@@ -346,6 +353,32 @@ test "inherited session can be inherited again" {
     // Commands that only look similar are still rejected.
     try testing.expect(!isInteractiveSsh(&.{ "ssh", "host", "cd -- /tmp; rm -rf x" }));
     try testing.expect(!isInteractiveSsh(&.{ "ssh", "host", "cd -- /tmp 2>/dev/null; exec \"$SHELL\" -l", "extra" }));
+}
+
+test "login-style argv0" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // On macOS, Ghostty runs commands via bash's `exec -l`, so an
+    // inherited session's ssh has argv[0] "-ssh".
+    const argv = [_][]const u8{
+        "-ssh",
+        "-t",
+        "host",
+        "cd -- /tmp 2>/dev/null; exec \"$SHELL\" -l",
+    };
+    try testing.expect(isInteractiveSsh(&argv));
+
+    const cmd = (try command(alloc, &argv, "/var/log")).?;
+    defer alloc.free(cmd);
+    try testing.expectEqualStrings(
+        "ssh -t host 'cd -- /var/log 2>/dev/null; exec \"$SHELL\" -l'",
+        cmd,
+    );
+
+    try testing.expect(isInteractiveSsh(&.{ "-/usr/bin/ssh", "host" }));
+    try testing.expect(!isInteractiveSsh(&.{ "-", "host" }));
+    try testing.expect(!isInteractiveSsh(&.{ "-sshd", "host" }));
 }
 
 test "command rejects non-interactive ssh" {
