@@ -634,6 +634,13 @@ pub const Surface = extern struct {
         /// core surface.
         pwd: ?[:0]const u8 = null,
 
+        /// If set prior to initialization, the surface runs this shell
+        /// command instead of the default command. This is set by
+        /// `setParent` when the parent is in an interactive SSH session
+        /// and `inherit-ssh-session` is enabled. Allocated with the
+        /// application allocator.
+        inherited_ssh_command: ?[:0]const u8 = null,
+
         /// The title of this surface, if any has been set.
         title: ?[:0]const u8 = null,
 
@@ -847,6 +854,15 @@ pub const Surface = extern struct {
                     priv.pwd = glib.ext.dupeZ(u8, pwd);
                     self.as(gobject.Object).notifyByPspec(properties.pwd.impl.param_spec);
                 }
+            }
+
+            // If the parent is in an SSH session, reopen it here.
+            if (config_obj.get().@"inherit-ssh-session") {
+                const alloc = Application.default().allocator();
+                priv.inherited_ssh_command = parent.inheritedSshCommand(alloc) catch |err| err: {
+                    log.warn("error building inherited ssh command err={}", .{err});
+                    break :err null;
+                };
             }
         }
     }
@@ -2058,6 +2074,10 @@ pub const Surface = extern struct {
         if (priv.overrides.working_directory) |wd| {
             alloc.free(wd);
             priv.overrides.working_directory = null;
+        }
+        if (priv.inherited_ssh_command) |v| {
+            alloc.free(v);
+            priv.inherited_ssh_command = null;
         }
 
         // Clean up key sequence and key table state
@@ -3658,6 +3678,14 @@ pub const Surface = extern struct {
             priv.context,
         );
         defer config.deinit();
+
+        // An inherited SSH session replaces the default command, but an
+        // explicit command override (e.g. `-e`) still takes precedence.
+        if (priv.inherited_ssh_command) |cmd| {
+            if (priv.overrides.command == null) {
+                config.command = .{ .shell = try config.arenaAlloc().dupeSentinel(u8, cmd, 0) };
+            }
+        }
 
         try applyCommandOverrides(
             &config,

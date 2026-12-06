@@ -2116,7 +2116,7 @@ keybind: Keybinds = .{},
 /// connection sharing (`ControlMaster`, `ControlPath`, `ControlPersist`
 /// in `~/.ssh/config`).
 ///
-/// This currently only applies on macOS.
+/// This is supported on macOS and Linux.
 @"inherit-ssh-session": bool = false,
 
 /// If true, new windows and tabs will inherit the font size of the previously
