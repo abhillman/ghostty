@@ -17,16 +17,32 @@ const options_with_arg = "BbcDEeFIiJLlmOoPpQRSWw";
 /// queries (`-Q`), version (`-V`), subsystems (`-s`), or no tty (`-T`).
 const disqualifying_options = "NWfOGQVsT";
 
+/// The remote command we generate is `cd -- <path> <suffix>`. We
+/// recognize it in a session's argv so that a session that was itself
+/// inherited can be inherited again.
+const remote_command_prefix = "cd -- ";
+const remote_command_suffix = " 2>/dev/null; exec \"$SHELL\" -l";
+
 /// Returns true if `argv` is an interactive ssh session: the program is
-/// `ssh`, there is a destination, there is no remote command, and no
-/// option that makes the session non-interactive.
+/// `ssh`, there is a destination, there is no remote command (other than
+/// one we generated, see `command`), and no option that makes the session
+/// non-interactive.
 pub fn isInteractiveSsh(argv: []const []const u8) bool {
-    return destinationIndex(argv) != null;
+    return parse(argv) != null;
 }
 
-/// Returns the index of the destination argument in `argv` if this is an
-/// interactive ssh session (see `isInteractiveSsh`), or null.
-fn destinationIndex(argv: []const []const u8) ?usize {
+const Parsed = struct {
+    /// Index of the destination argument.
+    destination: usize,
+
+    /// Index of the remote command we generated for a previously
+    /// inherited session, if this is one.
+    inherited_command: ?usize = null,
+};
+
+/// Parse `argv` if this is an interactive ssh session (see
+/// `isInteractiveSsh`), or return null.
+fn parse(argv: []const []const u8) ?Parsed {
     if (argv.len < 2) return null;
     if (!std.mem.eql(u8, std.fs.path.basename(argv[0]), "ssh")) return null;
 
@@ -38,18 +54,19 @@ fn destinationIndex(argv: []const []const u8) ?usize {
         // "--" ends options. The next argument is the destination (if we
         // don't have one yet) and anything after that is a command.
         if (std.mem.eql(u8, arg, "--")) {
-            const rest = argv[i + 1 ..];
+            var rest_start = i + 1;
             if (destination == null) {
-                if (rest.len != 1) return null;
-                return i + 1;
+                if (rest_start >= argv.len) return null;
+                destination = rest_start;
+                rest_start += 1;
             }
-            return if (rest.len == 0) destination else null;
+            return finish(destination.?, argv[rest_start..], rest_start);
         }
 
         // A non-option argument: the first is the destination and any
         // other is the start of a remote command.
         if (arg.len < 2 or arg[0] != '-') {
-            if (destination != null) return null;
+            if (destination) |d| return finish(d, argv[i..], i);
             destination = i;
             continue;
         }
@@ -71,12 +88,38 @@ fn destinationIndex(argv: []const []const u8) ?usize {
         }
     }
 
-    return destination;
+    return .{ .destination = destination orelse return null };
+}
+
+/// Finish parsing given the remote command (`rest`, starting at index
+/// `rest_start` in argv). The only remote command we accept is one we
+/// generated ourselves.
+fn finish(
+    destination: usize,
+    rest: []const []const u8,
+    rest_start: usize,
+) ?Parsed {
+    if (rest.len == 0) return .{ .destination = destination };
+    if (rest.len == 1 and isInheritedRemoteCommand(rest[0])) return .{
+        .destination = destination,
+        .inherited_command = rest_start,
+    };
+    return null;
+}
+
+fn isInheritedRemoteCommand(arg: []const u8) bool {
+    return arg.len > remote_command_prefix.len + remote_command_suffix.len and
+        std.mem.startsWith(u8, arg, remote_command_prefix) and
+        std.mem.endsWith(u8, arg, remote_command_suffix);
 }
 
 /// Build a shell command (to be run with `/bin/sh -c`) that starts a new
 /// interactive ssh session using the same arguments as `argv`, and, if
 /// `remote_pwd` is given, changes to that directory on the remote host.
+///
+/// If `argv` is itself a session we built, the remote command we added
+/// is replaced. If no `remote_pwd` is given, it is reused so the new
+/// session starts in the same directory the previous one did.
 ///
 /// Returns null if `argv` is not an interactive ssh session.
 pub fn command(
@@ -84,13 +127,13 @@ pub fn command(
     argv: []const []const u8,
     remote_pwd: ?[]const u8,
 ) Allocator.Error!?[:0]const u8 {
-    if (destinationIndex(argv) == null) return null;
+    const parsed = parse(argv) orelse return null;
 
     var buf: Writer.Allocating = .init(alloc);
     defer buf.deinit();
     const w = &buf.writer;
 
-    writeCommand(alloc, w, argv, remote_pwd) catch |err| switch (err) {
+    writeCommand(alloc, w, argv, parsed, remote_pwd) catch |err| switch (err) {
         error.WriteFailed => return error.OutOfMemory,
         error.OutOfMemory => return error.OutOfMemory,
     };
@@ -102,19 +145,29 @@ fn writeCommand(
     alloc: Allocator,
     w: *Writer,
     argv: []const []const u8,
+    parsed: Parsed,
     remote_pwd: ?[]const u8,
 ) (Allocator.Error || Writer.Error)!void {
     try writeQuoted(w, argv[0]);
 
     const pwd = remote_pwd orelse "";
-    if (pwd.len > 0) {
+    const previous: ?[]const u8 = if (parsed.inherited_command) |idx| argv[idx] else null;
+    const has_remote_command = pwd.len > 0 or previous != null;
+    if (has_remote_command) {
         // We're adding a remote command, which disables the tty that
         // ssh would otherwise allocate for an interactive session, so
         // force it back on.
         try w.writeAll(" -t");
     }
 
-    for (argv[1..]) |arg| {
+    for (argv[1..], 1..) |arg, idx| {
+        // Drop the remote command and the "-t" (always directly after
+        // argv[0]) that we added for a previously inherited session.
+        if (parsed.inherited_command) |cmd_idx| {
+            if (idx == cmd_idx) continue;
+            if (idx == 1 and std.mem.eql(u8, arg, "-t")) continue;
+        }
+
         try w.writeByte(' ');
         try writeQuoted(w, arg);
     }
@@ -125,12 +178,15 @@ fn writeCommand(
         // exists) and then replace it with an interactive login shell.
         var remote: Writer.Allocating = .init(alloc);
         defer remote.deinit();
-        try remote.writer.writeAll("cd -- ");
+        try remote.writer.writeAll(remote_command_prefix);
         try writeQuoted(&remote.writer, pwd);
-        try remote.writer.writeAll(" 2>/dev/null; exec \"$SHELL\" -l");
+        try remote.writer.writeAll(remote_command_suffix);
 
         try w.writeByte(' ');
         try writeQuoted(w, remote.written());
+    } else if (previous) |v| {
+        try w.writeByte(' ');
+        try writeQuoted(w, v);
     }
 }
 
@@ -238,6 +294,58 @@ test "command quotes awkward arguments and paths" {
             "'cd -- '\\''/tmp/it'\\''\\'\\'''\\''s here'\\'' 2>/dev/null; exec \"$SHELL\" -l'",
         cmd,
     );
+}
+
+test "inherited session can be inherited again" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // The argv of a session we built for "ssh -p 2222 host" in /tmp.
+    const first = (try command(alloc, &.{ "ssh", "-p", "2222", "host" }, "/tmp")).?;
+    defer alloc.free(first);
+    const inherited_argv = [_][]const u8{
+        "ssh",
+        "-t",
+        "-p",
+        "2222",
+        "host",
+        "cd -- /tmp 2>/dev/null; exec \"$SHELL\" -l",
+    };
+    try testing.expect(isInteractiveSsh(&inherited_argv));
+
+    // With a newer remote pwd, we replace our command and don't
+    // accumulate "-t" flags.
+    {
+        const cmd = (try command(alloc, &inherited_argv, "/var/log")).?;
+        defer alloc.free(cmd);
+        try testing.expectEqualStrings(
+            "ssh -t -p 2222 host 'cd -- /var/log 2>/dev/null; exec \"$SHELL\" -l'",
+            cmd,
+        );
+    }
+
+    // Without one, we reuse the previous directory, giving the same
+    // command we built the first time.
+    {
+        const cmd = (try command(alloc, &inherited_argv, null)).?;
+        defer alloc.free(cmd);
+        try testing.expectEqualStrings(first, cmd);
+    }
+
+    // Also after "--".
+    {
+        const argv = [_][]const u8{ "ssh", "-t", "--", "host", "cd -- /tmp 2>/dev/null; exec \"$SHELL\" -l" };
+        const cmd = (try command(alloc, &argv, null)).?;
+        defer alloc.free(cmd);
+        try testing.expectEqualStrings(
+            "ssh -t -- host 'cd -- /tmp 2>/dev/null; exec \"$SHELL\" -l'",
+            cmd,
+        );
+    }
+
+    // Commands that only look similar are still rejected.
+    try testing.expect(!isInteractiveSsh(&.{ "ssh", "host", "cd -- /tmp; rm -rf x" }));
+    try testing.expect(!isInteractiveSsh(&.{ "ssh", "host", "cd -- /tmp 2>/dev/null; exec \"$SHELL\" -l", "extra" }));
 }
 
 test "command rejects non-interactive ssh" {
