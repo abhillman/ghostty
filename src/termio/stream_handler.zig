@@ -1585,11 +1585,6 @@ pub const StreamHandler = struct {
                 return;
             },
         };
-        if (!host_valid) {
-            log.warn("OSC 7 host ({s}) must be local", .{host});
-            return;
-        }
-
         // We need the raw path, which might require unescaping. We try to
         // avoid making any heap allocations by using the stack first.
         var arena_alloc: std.heap.ArenaAllocator = .init(self.alloc);
@@ -1598,7 +1593,18 @@ pub const StreamHandler = struct {
         defer arena_alloc.deinit();
         const path = try uri.path.toRawMaybeAlloc(stack_alloc.allocator());
 
+        if (!host_valid) {
+            // A non-local host is not a path on this machine, so it never
+            // becomes our pwd. We do remember it separately so that new
+            // surfaces can reopen the same remote directory if the
+            // terminal is in an SSH session (see `inherit-ssh-session`).
+            log.debug("terminal remote pwd: host={s} path={s}", .{ host, path });
+            try self.terminal.setRemotePwd(path);
+            return;
+        }
+
         log.debug("terminal pwd: {s}", .{path});
+        try self.terminal.setRemotePwd("");
         try self.terminal.setPwd(path);
 
         // Report it to the surface. If creating our write request fails

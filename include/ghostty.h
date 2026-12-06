@@ -534,6 +534,7 @@ typedef struct {
   const char* GHOSTTY_NULLABLE initial_input;
   bool wait_after_command;
   ghostty_surface_context_e context;
+  bool command_is_session;
 } ghostty_surface_config_s;
 
 typedef struct {

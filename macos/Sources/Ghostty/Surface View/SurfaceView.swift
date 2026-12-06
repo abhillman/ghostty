@@ -596,6 +596,11 @@ extension Ghostty {
         /// Wait after the command
         var waitAfterCommand: Bool = false
 
+        /// The command is an interactive session (e.g. an inherited SSH
+        /// session) rather than a script, so it doesn't force waiting after
+        /// the command exits.
+        var commandIsSession: Bool = false
+
         /// Context for surface creation
         var context: ghostty_surface_context_e = GHOSTTY_SURFACE_CONTEXT_WINDOW
 
@@ -609,6 +614,7 @@ extension Ghostty {
             if let command = config.command {
                 self.command = String.init(cString: command, encoding: .utf8)
             }
+            self.commandIsSession = config.command_is_session
 
             // Convert the C env vars to Swift dictionary
             if config.env_var_count > 0, let envVars = config.env_vars {
@@ -639,6 +645,7 @@ extension Ghostty {
 
             // Set wait after command
             config.wait_after_command = waitAfterCommand
+            config.command_is_session = commandIsSession
 
             // Set context
             config.context = context

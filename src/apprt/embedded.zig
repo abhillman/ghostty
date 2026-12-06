@@ -499,6 +499,11 @@ pub const Surface = struct {
 
         /// Context for the new surface
         context: apprt.surface.NewSurfaceContext = .window,
+
+        /// If true, `command` is an interactive session (e.g. an inherited
+        /// SSH session, see `inherit-ssh-session`) rather than a script, so
+        /// setting it does not also force "wait-after-command" on.
+        command_is_session: bool = false,
     };
 
     pub fn init(self: *Surface, app: *App, opts: Options) !void {
@@ -569,7 +574,7 @@ pub const Surface = struct {
             const cmd = std.mem.sliceTo(c_command, 0);
             if (cmd.len > 0) {
                 config.command = .{ .shell = cmd };
-                config.@"wait-after-command" = true;
+                if (!opts.command_is_session) config.@"wait-after-command" = true;
             }
         }
 
@@ -1205,9 +1210,24 @@ pub const Surface = struct {
             break :wd self.app.core_app.alloc.dupeSentinel(u8, cwd, 0) catch null;
         };
 
+        // If the surface is in an interactive SSH session, open a new
+        // session to the same host and directory instead of a local shell.
+        // Like the working directory above, the caller copies this string
+        // and does not free it.
+        const command: ?[*:0]const u8 = command: {
+            if (!self.app.config.@"inherit-ssh-session") break :command null;
+            const core_surface: *CoreSurface = @constCast(&self.core_surface);
+            const cmd = (core_surface.inheritedSshCommand(
+                self.app.core_app.alloc,
+            ) catch null) orelse break :command null;
+            break :command cmd.ptr;
+        };
+
         return .{
             .font_size = font_size,
             .working_directory = working_directory,
+            .command = command,
+            .command_is_session = command != null,
             .context = context,
         };
     }

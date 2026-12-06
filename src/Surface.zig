@@ -38,6 +38,7 @@ const internal_os = @import("os/main.zig");
 const inspectorpkg = @import("inspector/main.zig");
 const SurfaceMouse = @import("surface_mouse.zig");
 const ProcessInfo = @import("pty.zig").ProcessInfo;
+const ssh_inherit = @import("ssh_inherit.zig");
 
 const log = std.log.scoped(.surface);
 
@@ -6687,6 +6688,39 @@ fn presentSurface(self: *Surface) !void {
 /// not available on a particular platform.
 pub fn getProcessInfo(self: *Surface, comptime info: ProcessInfo) ?ProcessInfo.Type(info) {
     return self.io.getProcessInfo(info);
+}
+
+/// If the foreground process of this surface is an interactive `ssh`
+/// session, returns a shell command that opens a new session to the same
+/// destination in the same remote working directory (if the remote shell
+/// reported one via OSC 7). Returns null otherwise.
+///
+/// The `inherit-ssh-session` config is not checked here; callers decide
+/// whether to use the result.
+pub fn inheritedSshCommand(
+    self: *Surface,
+    alloc: Allocator,
+) Allocator.Error!?[:0]const u8 {
+    const pid = self.getProcessInfo(.foreground_pid) orelse return null;
+
+    var arena: std.heap.ArenaAllocator = .init(alloc);
+    defer arena.deinit();
+    const arena_alloc = arena.allocator();
+
+    const argv = try internal_os.process_args.argv(arena_alloc, pid) orelse
+        return null;
+    if (!ssh_inherit.isInteractiveSsh(argv)) return null;
+
+    const remote_pwd: ?[]const u8 = remote_pwd: {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        const v = self.io.terminal.getRemotePwd() orelse break :remote_pwd null;
+        break :remote_pwd try arena_alloc.dupe(u8, v);
+    };
+
+    const cmd = try ssh_inherit.command(alloc, argv, remote_pwd);
+    if (cmd) |v| log.debug("inheriting ssh session command={s}", .{v});
+    return cmd;
 }
 
 test "queueIo frees allocated writes in readonly mode" {

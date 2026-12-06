@@ -25,6 +25,7 @@ pub const i18n = @import("i18n.zig");
 pub const mach = @import("mach.zig");
 pub const path = @import("path.zig");
 pub const passwd = @import("passwd.zig");
+pub const process_args = @import("process_args.zig");
 pub const xdg = @import("xdg.zig");
 pub const windows = @import("windows.zig");
 pub const macos = @import("macos.zig");
@@ -66,6 +67,7 @@ test {
     _ = path;
     _ = uri;
     _ = shell;
+    _ = process_args;
 
     if (comptime builtin.target.os.tag == .linux) {
         _ = kernel_info;

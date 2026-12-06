@@ -2098,6 +2098,27 @@ keybind: Keybinds = .{},
 /// working directory will be used (the `working-directory` option).
 @"split-inherit-working-directory": bool = true,
 
+/// If true, new windows, tabs, and splits created from a terminal whose
+/// foreground process is `ssh` will open a new SSH session to the same
+/// destination (using the same `ssh` arguments) and change to the
+/// remote working directory, instead of starting a local shell.
+///
+/// The remote working directory is taken from the OSC 7 sequence that
+/// the remote shell reports. The remote shell must be configured to emit
+/// it (Ghostty's shell integration does not run on remote hosts). If no
+/// remote working directory is known, the new session starts in the
+/// remote default directory.
+///
+/// This only applies when `ssh` was run with an interactive session: if
+/// it was given a remote command, or flags such as `-N`, `-W`, `-f`, or
+/// `-O`, a local shell is started as usual. For a new session to open
+/// without prompting for credentials again, consider enabling SSH
+/// connection sharing (`ControlMaster`, `ControlPath`, `ControlPersist`
+/// in `~/.ssh/config`).
+///
+/// This currently only applies on macOS.
+@"inherit-ssh-session": bool = false,
+
 /// If true, new windows and tabs will inherit the font size of the previously
 /// focused window. If no window was previously focused, the default font size
 /// will be used. If this is false, the default font size specified in the

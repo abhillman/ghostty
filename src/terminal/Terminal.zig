@@ -70,6 +70,12 @@ scrolling_region: ScrollingRegion,
 /// The last reported pwd, if any.
 pwd: std.ArrayList(u8),
 
+/// The last pwd reported (via OSC 7) with a hostname that is not the
+/// local machine, such as from a shell in an SSH session. This is kept
+/// separate from `pwd` because it is not a path on this machine. It is
+/// cleared whenever a local pwd is reported. Stored null-terminated.
+remote_pwd: std.ArrayList(u8),
+
 /// The title of the terminal as set by escape sequences (e.g. OSC 0/2).
 title: std.ArrayList(u8),
 
@@ -379,6 +385,7 @@ pub fn init(
             .right = cols - 1,
         },
         .pwd = .empty,
+        .remote_pwd = .empty,
         .title = .empty,
         .colors = opts.colors,
         .modes = .{
@@ -401,6 +408,7 @@ pub fn deinit(self: *Terminal, alloc: Allocator) void {
     self.screens.deinit(alloc);
     self.colors.palette.deinit(alloc);
     self.pwd.deinit(alloc);
+    self.remote_pwd.deinit(alloc);
     self.title.deinit(alloc);
     self.glyph_glossary.deinit(alloc);
     if (self.kitty_dnd) |dnd| dnd.destroy(alloc);
@@ -5642,25 +5650,45 @@ test "Terminal: alternate resize replacement failure falls back to primary" {
 
 /// Set the pwd for the terminal.
 pub fn setPwd(self: *Terminal, pwd: []const u8) !void {
-    if (pwd.len == 0) {
-        self.pwd.clearRetainingCapacity();
-        return;
-    }
-
-    const capacity = std.math.add(usize, pwd.len, 1) catch
-        return error.OutOfMemory;
-    try self.pwd.ensureTotalCapacity(self.gpa(), capacity);
-
-    self.pwd.items.len = capacity;
-    std.mem.copyForwards(u8, self.pwd.items[0..pwd.len], pwd);
-    self.pwd.items[pwd.len] = 0;
+    try self.setZString(&self.pwd, pwd);
 }
 
 /// Returns the pwd for the terminal, if any. The memory is owned by the
 /// Terminal and is not copied. It is safe until a reset or setPwd.
 pub fn getPwd(self: *const Terminal) ?[:0]const u8 {
-    if (self.pwd.items.len == 0) return null;
-    return self.pwd.items[0 .. self.pwd.items.len - 1 :0];
+    return getZString(&self.pwd);
+}
+
+/// Set the remote pwd for the terminal. See the `remote_pwd` field.
+pub fn setRemotePwd(self: *Terminal, pwd: []const u8) !void {
+    try self.setZString(&self.remote_pwd, pwd);
+}
+
+/// Returns the remote pwd for the terminal, if any. The memory is owned
+/// by the Terminal and is not copied. It is safe until a reset or
+/// setRemotePwd.
+pub fn getRemotePwd(self: *const Terminal) ?[:0]const u8 {
+    return getZString(&self.remote_pwd);
+}
+
+fn setZString(self: *Terminal, list: *std.ArrayList(u8), value: []const u8) !void {
+    if (value.len == 0) {
+        list.clearRetainingCapacity();
+        return;
+    }
+
+    const capacity = std.math.add(usize, value.len, 1) catch
+        return error.OutOfMemory;
+    try list.ensureTotalCapacity(self.gpa(), capacity);
+
+    list.items.len = capacity;
+    std.mem.copyForwards(u8, list.items[0..value.len], value);
+    list.items[value.len] = 0;
+}
+
+fn getZString(list: *const std.ArrayList(u8)) ?[:0]const u8 {
+    if (list.items.len == 0) return null;
+    return list.items[0 .. list.items.len - 1 :0];
 }
 
 test "Terminal: setPwd preserves a sentinel on allocation failure" {
@@ -5965,6 +5993,7 @@ pub fn fullReset(self: *Terminal) void {
     self.tabstops.reset(TABSTOP_INTERVAL);
     self.previous_char = null;
     self.pwd.clearRetainingCapacity();
+    self.remote_pwd.clearRetainingCapacity();
     self.title.clearRetainingCapacity();
     self.glyph_glossary.clearAndFree(self.gpa());
     // A reset only interrupts an in-progress chunked OSC 72 command;

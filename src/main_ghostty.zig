@@ -233,6 +233,7 @@ pub const std_options: std.Options = .{
 
 test {
     _ = @import("pty.zig");
+    _ = @import("ssh_inherit.zig");
     _ = @import("Command.zig");
     _ = @import("font/main.zig");
     _ = @import("apprt.zig");
